@@ -228,3 +228,6 @@ __marimo__/
 *.tfstate.*
 *.tfvars
 *-key.json
+
+#folder ignore
+SampleTexts/
