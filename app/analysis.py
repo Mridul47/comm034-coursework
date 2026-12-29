@@ -1,4 +1,5 @@
 import re
+import statistics
 from collections import Counter
 
 # Stop words from Figure 1 of the coursework brief
@@ -53,6 +54,21 @@ def top_sentence_starts(filename):
     return Counter(first_words).most_common(30)
 
 
+def sentence_length_stats(filename):
+    """Return the mean, median and standard deviation of sentence length."""
+    sentences = get_sentences(read_book(filename))
+    lengths = [len(get_words(sentence)) for sentence in sentences]
+    if not lengths:
+        return {"mean": 0, "median": 0, "std_dev": 0}
+    return {
+        "mean": round(statistics.mean(lengths), 2),
+        "median": statistics.median(lengths),
+        "std_dev": round(statistics.pstdev(lengths), 2),
+    }
+
+
 if __name__ == "__main__":
-    for word, count in top_sentence_starts("SampleTexts/PrideAndPrejudice.txt"):
-        print(word, count)
+    book = "SampleTexts/PrideAndPrejudice.txt"
+    print("Top words:", top_words(book))
+    print("Sentence starts:", top_sentence_starts(book))
+    print("Sentence lengths:", sentence_length_stats(book))
