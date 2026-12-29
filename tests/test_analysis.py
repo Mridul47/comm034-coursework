@@ -1,6 +1,6 @@
 import pytest
 
-from app.analysis import sentence_length_stats, top_sentence_starts, top_words
+from analysis import sentence_length_stats, top_sentence_starts, top_words
 
 SAMPLE = """[Illustration: A cat]
 
