@@ -1,27 +1,21 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Text analysis</title>
-</head>
-<body>
-  <h1>Text analysis</h1>
-  <p>Upload one or more text files and choose what to analyse.</p>
-  {% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+{% extends "base.html" %}
 
-  <form action="/batches" method="post" enctype="multipart/form-data">
-    <p>
-      <label for="files">Text files (32 MB in total)</label><br>
-      <input id="files" type="file" name="files" accept=".txt" multiple required>
-    </p>
-    <fieldset>
-      <legend>Analyses</legend>
-      <label><input type="checkbox" name="analyses" value="words" checked> Most used words</label><br>
-      <label><input type="checkbox" name="analyses" value="starts" checked> Sentence start words</label><br>
-      <label><input type="checkbox" name="analyses" value="lengths" checked> Sentence lengths</label>
-    </fieldset>
-    <p><button type="submit">Analyse files</button></p>
-  </form>
-</body>
-</html>
+{% block content %}
+<h1>Analyse text files</h1>
+<p>Upload one or more text files and choose what to analyse.</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+<form action="{{ url_for('create_batch') }}" method="post" enctype="multipart/form-data">
+  <p>
+    <label for="files">Text files (32 MB in total)</label><br>
+    <input id="files" type="file" name="files" accept=".txt" multiple required>
+  </p>
+  <fieldset>
+    <legend>Analyses</legend>
+    <label><input type="checkbox" name="analyses" value="words" checked> Most used words</label><br>
+    <label><input type="checkbox" name="analyses" value="starts" checked> Sentence start words</label><br>
+    <label><input type="checkbox" name="analyses" value="lengths" checked> Sentence lengths</label>
+  </fieldset>
+  <p><button type="submit">Analyse files</button></p>
+</form>
+{% endblock %}

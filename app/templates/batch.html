@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% set waiting = batch.finished < batch.total and not batch.overdue %}
+
+{# Reload every 2 seconds until every file is finished #}
+{% block head %}{% if waiting %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block title %}{{ batch.finished }} of {{ batch.total }} files finished{% endblock %}
+
+{# One column for each file, one row for each place in its top list #}
+{% macro ranking(analysis, first, last) %}
+<div class="scroll">
+  <table>
+    <tr><th>Rank</th>{% for file in done %}<th>{{ file.filename }}</th>{% endfor %}</tr>
+    {% for place in range(first, last) %}
+    <tr>
+      <td>{{ place + 1 }}</td>
+      {% for file in done %}
+      {% set row = file.results[analysis][place] %}
+      <td>{% if row %}{{ row.word }} <span class="count">{{ row.count }}</span>{% endif %}</td>
+      {% endfor %}
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endmacro %}
+
+{% macro comparison(title, analysis, size) %}
+<h2>{{ title }}</h2>
+{% if done|length > 1 %}
+<p><strong>In the top {{ size }} of every file:</strong> {{ shared[analysis]|join(", ") or "none" }}</p>
+{% endif %}
+{{ ranking(analysis, 0, 10) }}
+<details>
+  <summary>Show places 11 to {{ size }}</summary>
+  {{ ranking(analysis, 10, size) }}
+</details>
+{% endmacro %}
+
+{% block content %}
+<h1>Results</h1>
+<p>
+  <progress max="{{ batch.total }}" value="{{ batch.finished }}"></progress>
+  {{ batch.finished }} of {{ batch.total }} files finished.
+  {% if waiting %}This page updates by itself.{% endif %}
+</p>
+{% if batch.overdue %}
+<p class="error" role="alert">Some files are taking too long and have probably failed. Try uploading them again.</p>
+{% endif %}
+
+<table>
+  <tr><th>File</th><th>Status</th></tr>
+  {% for file in batch.files %}
+  <tr>
+    <td>{{ file.filename }}</td>
+    <td>{{ file.status }}{% if file.error %}: {{ file.error }}{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+
+{% if done %}
+{% if "lengths" in batch.analyses %}
+<h2>Sentence lengths, in words</h2>
+<table>
+  <tr><th>File</th><th>Mean</th><th>Median</th><th>Standard deviation</th></tr>
+  {% for file in done %}
+  <tr>
+    <td>{{ file.filename }}</td>
+    <td>{{ file.results.lengths.mean }}</td>
+    <td>{{ file.results.lengths.median }}</td>
+    <td>{{ file.results.lengths.std_dev }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% if "words" in batch.analyses %}{{ comparison("Most used words", "words", 50) }}{% endif %}
+{% if "starts" in batch.analyses %}{{ comparison("Sentence start words", "starts", 30) }}{% endif %}
+{% endif %}
+
+<p><a href="{{ url_for('index') }}">Analyse more files</a></p>
+{% endblock %}

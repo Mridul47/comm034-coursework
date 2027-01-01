@@ -1,11 +1,14 @@
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
 from flask import Flask, jsonify, redirect, render_template, request, url_for
 from google.cloud import firestore, storage
 
 BUCKET = "comm034-mridulcoursework-uploads"
 ANALYSES = ["words", "starts", "lengths"]
+# A file that takes longer than this has probably failed
+MAX_WAIT = timedelta(minutes=5)
 
 app = Flask(__name__)
 # Cloud Run accepts requests up to 32 MiB
@@ -40,7 +43,6 @@ def index():
 
 @app.post("/batches")
 def create_batch():
-    """Take several files from the upload page and save them as one batch."""
     files = [file for file in request.files.getlist("files") if file.filename]
     choices, unknown = read_choices(request.form)
     if not files or not choices or unknown:
@@ -63,16 +65,15 @@ def create_batch():
             "created": firestore.SERVER_TIMESTAMP,
         }
     )
-    return redirect(url_for("batch_status", batch_id=batch_id), code=303)
+    return redirect(url_for("batch_page", batch_id=batch_id), code=303)
 
 
-@app.get("/api/batches/<batch_id>")
-def batch_status(batch_id):
-    """Return the record of every file in a batch, in upload order."""
+def load_batch(batch_id):
+    """Return a batch and the record of every file in it, in upload order."""
     db = firestore.Client()
     batch = db.collection("batches").document(batch_id).get()
     if not batch.exists:
-        return jsonify(error="No batch with this ID"), 404
+        return None
 
     file_ids = batch.get("files")
     submissions = db.collection("submissions")
@@ -81,12 +82,46 @@ def batch_status(batch_id):
     records = {record.id: record.to_dict() for record in found}
     files = [{"id": file_id, **records[file_id]} for file_id in file_ids]
     finished = sum(file["status"] != "processing" for file in files)
-    return jsonify(
-        analyses=batch.get("analyses"),
-        total=len(files),
-        finished=finished,
-        files=files,
-    )
+    age = datetime.now(timezone.utc) - batch.get("created")
+    return {
+        "analyses": batch.get("analyses"),
+        "files": files,
+        "total": len(files),
+        "finished": finished,
+        "overdue": finished < len(files) and age > MAX_WAIT,
+    }
+
+
+def shared_words(files, analysis):
+    """Return the words that are in the top list of every file."""
+    lists = [[row["word"] for row in file["results"][analysis]] for file in files]
+    if len(lists) < 2:
+        return []
+    return [word for word in lists[0] if all(word in other for other in lists[1:])]
+
+
+@app.get("/batches/<batch_id>")
+def batch_page(batch_id):
+    """Show the progress of a batch, and compare the files that are done."""
+    batch = load_batch(batch_id)
+    if batch is None:
+        return render_template("index.html", error="That batch doesn't exist."), 404
+    done = [file for file in batch["files"] if file["status"] == "done"]
+    shared = {
+        name: shared_words(done, name)
+        for name in ("words", "starts")
+        if name in batch["analyses"]
+    }
+    return render_template("batch.html", batch=batch, done=done, shared=shared)
+
+
+@app.get("/api/batches/<batch_id>")
+def batch_status(batch_id):
+    """Return the same batch as JSON, for scripts and timings."""
+    batch = load_batch(batch_id)
+    if batch is None:
+        return jsonify(error="No batch with this ID"), 404
+    return jsonify(batch)
 
 
 @app.post("/api/analyse")
