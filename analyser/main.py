@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 from pathlib import Path
 
@@ -33,18 +34,29 @@ def analyse_upload(cloud_event):
     chosen = metadata.get("analyses", "words,starts,lengths").split(",")
     choices = [name for name in ANALYSES if name in chosen]
 
-    record = {"filename": metadata.get("filename", file["name"]), "analyses": choices}
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "book.txt"
         blob = storage.Client().bucket(file["bucket"]).blob(file["name"])
         blob.download_to_filename(path)
-        try:
-            record["results"] = run_analyses(path, choices)
-            record["status"] = "done"
-        except UnicodeDecodeError:
-            record["status"] = "failed"
-            record["error"] = "This is not a UTF-8 text file"
 
-    # The file's ID names the record where repeated event is used to overwrite it.
-    firestore.Client().collection("submissions").document(file["name"]).set(record)
-    print(f"{file['name']}: {record['status']}, ran {choices}")
+        # The hash of the contents names the record, so each book has only one
+        file_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+        record = firestore.Client().collection("files").document(file_hash)
+        saved = record.get().to_dict() or {}
+        missing = [name for name in choices if name not in saved.get("results", {})]
+        if not missing:
+            print(f"{file['name']}: nothing to run, all results are saved")
+            return
+
+        new = {
+            "filename": saved.get("filename", metadata.get("filename", file["name"])),
+            "analysed_at": firestore.SERVER_TIMESTAMP,
+        }
+        try:
+            new["results"] = run_analyses(path, missing)
+        except UnicodeDecodeError:
+            new["error"] = "This is not a UTF-8 text file"
+
+    # merge adds the new results and keeps the ones already saved
+    record.set(new, merge=True)
+    print(f"{file['name']}: {new.get('error', 'done')}, ran {missing}")
