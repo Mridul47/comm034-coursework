@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 from flask import Flask, jsonify, redirect, render_template, request, url_for
 from google.cloud import firestore, storage
 
+from app.cache import file_status, find_records, hash_file
+
 BUCKET = "comm034-mridulcoursework-uploads"
 ANALYSES = ["words", "starts", "lengths"]
 # A file that takes longer than this has probably failed
@@ -22,18 +24,48 @@ def read_choices(form):
     return [name for name in ANALYSES if name in chosen], unknown
 
 
-def save_upload(file, choices, db, bucket):
-    """Record one file and save it. This starts the analyser function."""
+def save_upload(file, file_hash, cached, choices, db, bucket):
+    """Record one upload. Send the file to the analyser unless it's cached."""
     # A new ID for every upload so that the files with the same name do not clash
     file_id = uuid.uuid4().hex
     db.collection("submissions").document(file_id).set(
-        {"filename": file.filename, "analyses": choices, "status": "processing"}
+        {
+            "filename": file.filename,
+            "sha256": file_hash,
+            "analyses": choices,
+            "cached": cached,
+            "created": firestore.SERVER_TIMESTAMP,
+        }
     )
-    blob = bucket.blob(file_id)
-    blob.metadata = {"analyses": ",".join(choices), "filename": file.filename}
-    # Saving the file is the event that starts the analyser function
-    blob.upload_from_file(file, content_type="text/plain")
+    if not cached:
+        blob = bucket.blob(file_id)
+        blob.metadata = {"analyses": ",".join(choices), "filename": file.filename}
+        # Saving the file is the event that starts the analyser function
+        blob.upload_from_file(file, content_type="text/plain")
     return file_id
+
+
+def save_uploads(files, choices, db):
+    """Check the cache for every file, then save them all. Return their IDs."""
+    bucket = storage.Client().bucket(BUCKET)
+    hashes = [hash_file(file) for file in files]
+    records = find_records(db, hashes)
+    known = {
+        file_hash
+        for file_hash in hashes
+        if file_status(records.get(file_hash), choices) != "processing"
+    }
+    uploads = []
+    for file, file_hash in zip(files, hashes):
+        uploads.append((file, file_hash, file_hash in known))
+        # Another copy in the same batch can use this file's results
+        known.add(file_hash)
+
+    # Save up to 8 files at a time instead of one after another
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return list(
+            pool.map(lambda upload: save_upload(*upload, choices, db, bucket), uploads)
+        )
 
 
 @app.get("/")
@@ -50,13 +82,7 @@ def create_batch():
         return render_template("index.html", error=message), 400
 
     db = firestore.Client()
-    bucket = storage.Client().bucket(BUCKET)
-    # Save up to 8 files at a time instead of one after another
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        file_ids = list(
-            pool.map(lambda file: save_upload(file, choices, db, bucket), files)
-        )
-
+    file_ids = save_uploads(files, choices, db)
     batch_id = uuid.uuid4().hex
     db.collection("batches").document(batch_id).set(
         {
@@ -68,6 +94,28 @@ def create_batch():
     return redirect(url_for("batch_page", batch_id=batch_id), code=303)
 
 
+def describe(file_id, submission, records):
+    """Join one upload with the results saved under its hash."""
+    record = records.get(submission["sha256"])
+    status = file_status(record, submission["analyses"])
+    file = {
+        "id": file_id,
+        "filename": submission["filename"],
+        "sha256": submission["sha256"],
+        "analyses": submission["analyses"],
+        "cached": submission["cached"],
+        "status": status,
+    }
+    if status == "done":
+        # The record can hold more analyses than this user chose
+        file["results"] = {
+            name: record["results"][name] for name in submission["analyses"]
+        }
+    elif status == "failed":
+        file["error"] = record["error"]
+    return file
+
+
 def load_batch(batch_id):
     """Return a batch and the record of every file in it, in upload order."""
     db = firestore.Client()
@@ -76,11 +124,12 @@ def load_batch(batch_id):
         return None
 
     file_ids = batch.get("files")
-    submissions = db.collection("submissions")
+    uploads = db.collection("submissions")
     # One request for all the files. Firestore can return them in any order
-    found = db.get_all([submissions.document(file_id) for file_id in file_ids])
-    records = {record.id: record.to_dict() for record in found}
-    files = [{"id": file_id, **records[file_id]} for file_id in file_ids]
+    found = db.get_all([uploads.document(file_id) for file_id in file_ids])
+    submissions = {upload.id: upload.to_dict() for upload in found}
+    records = find_records(db, [item["sha256"] for item in submissions.values()])
+    files = [describe(file_id, submissions[file_id], records) for file_id in file_ids]
     finished = sum(file["status"] != "processing" for file in files)
     age = datetime.now(timezone.utc) - batch.get("created")
     return {
@@ -135,15 +184,17 @@ def analyse():
     if not choices or unknown:
         return jsonify(error=f"Choose from {ANALYSES}", unknown=unknown), 400
 
-    bucket = storage.Client().bucket(BUCKET)
-    file_id = save_upload(file, choices, firestore.Client(), bucket)
+    file_id = save_uploads([file], choices, firestore.Client())[0]
     return jsonify(id=file_id, analyses=choices, result=f"/api/results/{file_id}"), 202
 
 
 @app.get("/api/results/<file_id>")
 def results(file_id):
-    """Return the record for one file, with results once it's done."""
-    record = firestore.Client().collection("submissions").document(file_id).get()
-    if not record.exists:
+    """Return one file, with its results once it's done."""
+    db = firestore.Client()
+    upload = db.collection("submissions").document(file_id).get()
+    if not upload.exists:
         return jsonify(error="No file with this ID"), 404
-    return jsonify(record.to_dict())
+    submission = upload.to_dict()
+    records = find_records(db, [submission["sha256"]])
+    return jsonify(describe(file_id, submission, records))

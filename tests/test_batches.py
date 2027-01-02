@@ -6,7 +6,7 @@ from app.main import app
 
 def send(names, choices):
     """Post files to the upload page, without touching Google Cloud."""
-    files = [(BytesIO(b"The cat ran."), name) for name in names]
+    files = [(BytesIO(name.encode()), name) for name in names]
     data = {"files": files, "analyses": choices}
     with patch("app.main.storage") as storage, patch("app.main.firestore") as firestore:
         response = app.test_client().post("/batches", data=data)
